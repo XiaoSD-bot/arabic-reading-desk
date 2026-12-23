@@ -39,6 +39,7 @@ def add_vocabulary(payload: dict[str, Any]) -> dict[str, Any]:
         "notes": usage.get("notes") or payload.get("usage_notes") or [],
         "collocations": usage.get("collocations") or payload.get("collocations") or [],
         "examples": usage.get("examples") or payload.get("examples") or [],
+        "context_meaning_zh": usage.get("context_meaning_zh") or "",
     }
     canonical_key = "|".join(
         [normalize_key(lemma), normalize_key(meaning)[:48], normalize_key(pos)]

@@ -7,4 +7,7 @@ data/*.db-shm
 data/*.db-wal
 .pytest_cache/
 qa/
+build/
+dist/
+release/
 

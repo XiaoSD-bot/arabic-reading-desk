@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,7 +23,12 @@ def utc_now() -> str:
 
 def database_path() -> Path:
     configured = os.environ.get("NUR_DB_PATH")
-    return Path(configured).expanduser().resolve() if configured else DEFAULT_DB_PATH
+    if configured:
+        return Path(configured).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        local_app_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        return local_app_data / "ArabicReadingDesk" / "data" / "nur.db"
+    return DEFAULT_DB_PATH
 
 
 def connect() -> sqlite3.Connection:
@@ -78,6 +84,16 @@ CREATE TABLE IF NOT EXISTS lookup_cache (
     cache_key TEXT PRIMARY KEY,
     payload_json TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS morphology_overrides (
+    surface_norm TEXT PRIMARY KEY,
+    candidate_lemma_norm TEXT NOT NULL,
+    candidate_pos TEXT NOT NULL,
+    candidate_root TEXT NOT NULL,
+    selected_candidate_index INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS vocabulary (

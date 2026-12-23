@@ -62,6 +62,24 @@ def test_demo_document_and_local_lookup(client):
     assert second["lemma_diacritized"] == "عَلِم"
     assert second["part_of_speech"] == "动词"
 
+    remembered = client.post(
+        "/api/morphology/override",
+        json={
+            "selection": "عَلَم",
+            "document_id": demo["id"],
+            "candidate_index": 1,
+        },
+    ).get_json()["result"]
+    assert remembered["selected_candidate_index"] == 1
+    assert remembered["override_applied"] is True
+    reopened = client.post(
+        "/api/lookup",
+        json={"selection": "عَلَم", "document_id": demo["id"]},
+    ).get_json()["result"]
+    assert reopened["selected_candidate_index"] == 1
+    assert reopened["lemma_diacritized"] == "عَلِم"
+    assert reopened["override_applied"] is True
+
 
 def test_docx_import_extracts_teacher_glossary(client):
     document = Document()
@@ -81,11 +99,12 @@ def test_docx_import_extracts_teacher_glossary(client):
     buffer.seek(0)
     response = client.post(
         "/api/documents",
-        data={"file": (buffer, "课堂文稿.docx")},
+        data={"file": (buffer, "课堂_第1课.docx")},
         content_type="multipart/form-data",
     )
     assert response.status_code == 201
     imported = response.get_json()["document"]
+    assert imported["title"] == "课堂_第1课"
     assert imported["glossary_count"] == 2
     assert imported["word_count"] >= 5
 
@@ -104,6 +123,20 @@ def test_docx_import_extracts_teacher_glossary(client):
     assert lookup["source_kind"] == "teacher"
     assert lookup["meaning_zh"] == "新闻的；消息类的"
     assert "老师词表" in lookup["source_label"]
+
+    renamed = client.patch(
+        f"/api/documents/{imported['id']}/title",
+        json={"title": "报刊阅读 · 第一周"},
+    )
+    assert renamed.status_code == 200
+    assert renamed.get_json()["title"] == "报刊阅读 · 第一周"
+    listing = client.get("/api/documents").get_json()["documents"]
+    assert next(item for item in listing if item["id"] == imported["id"])["title"] == "报刊阅读 · 第一周"
+    renamed_lookup = client.post(
+        "/api/lookup",
+        json={"selection": "الإخبارية", "document_id": imported["id"]},
+    ).get_json()["result"]
+    assert "报刊阅读 · 第一周" in renamed_lookup["source_label"]
 
 
 def test_vocabulary_and_review_lifecycle(client):

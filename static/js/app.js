@@ -14,7 +14,7 @@ const state = {
   lookupSaved: false,
   lookupController: null,
   lookupDepth: "quick",
-  candidateIndex: 0,
+  candidateIndex: null,
   aiPending: null,
   deepError: null,
   documentHighlights: [],
@@ -178,12 +178,15 @@ function renderDocuments() {
             </div>
             <div class="doc-progress"><span style="width:${progress}%"></span></div>
           </div>
-          <span class="doc-open" aria-hidden="true">${icon("arrow-right")}</span>
-          ${
-            doc.is_demo
-              ? ""
-              : `<button class="doc-delete" data-delete-doc="${doc.id}" aria-label="删除 ${esc(doc.title)}" title="删除文稿">${icon("trash")}</button>`
-          }
+          <div class="doc-actions">
+            <button class="doc-action doc-rename" data-rename-doc="${doc.id}" aria-label="重命名 ${esc(doc.title)}" title="重命名">${icon("edit")}</button>
+            ${
+              doc.is_demo
+                ? ""
+                : `<button class="doc-action doc-delete" data-delete-doc="${doc.id}" aria-label="删除 ${esc(doc.title)}" title="删除文稿">${icon("trash")}</button>`
+            }
+            <span class="doc-open" aria-hidden="true">${icon("arrow-right")}</span>
+          </div>
         </article>
       `;
     })
@@ -239,6 +242,33 @@ async function deleteDocument(id) {
   try {
     await api(`/api/documents/${id}`, { method: "DELETE" });
     toast("文稿已从书架移除");
+    await loadDashboard();
+  } catch (error) {
+    toast(error.message, "error");
+  }
+}
+
+async function renameDocument(id) {
+  const doc = state.documents.find((item) => Number(item.id) === Number(id));
+  if (!doc) return;
+  const entered = window.prompt("重命名文稿", doc.title);
+  if (entered === null) return;
+  const title = entered.trim().replace(/\s+/g, " ");
+  if (!title) {
+    toast("文稿名称不能为空。", "error");
+    return;
+  }
+  if (title === doc.title) return;
+  if (title.length > 120) {
+    toast("文稿名称请控制在 120 个字符以内。", "error");
+    return;
+  }
+  try {
+    await api(
+      `/api/documents/${id}/title`,
+      jsonOptions("PATCH", { title }),
+    );
+    toast("文稿已重命名");
     await loadDashboard();
   } catch (error) {
     toast(error.message, "error");
@@ -414,7 +444,7 @@ function resetLookup() {
   state.lookup = null;
   state.lookupSaved = false;
   state.lookupDepth = "quick";
-  state.candidateIndex = 0;
+  state.candidateIndex = null;
   state.aiPending = null;
   state.deepError = null;
   if (state.lookupController) state.lookupController.abort();
@@ -501,22 +531,32 @@ async function performLookup(selection, options = {}) {
   state.lookup = null;
   state.lookupSaved = false;
   state.lookupDepth = "quick";
-  state.candidateIndex = Math.max(0, Number.parseInt(options.candidateIndex, 10) || 0);
+  state.candidateIndex =
+    options.candidateIndex === undefined || options.candidateIndex === null
+      ? null
+      : Math.max(0, Number.parseInt(options.candidateIndex, 10) || 0);
   state.aiPending = null;
   state.deepError = null;
   showLookupState("loading");
   setLookupBadge("本地分析中", true);
   try {
-    const data = await api("/api/lookup", {
-      ...jsonOptions("POST", {
-        selection: selection.surface,
-        document_id: selection.documentId,
-        candidate_index: state.candidateIndex,
-      }),
+    const payload = {
+      selection: selection.surface,
+      document_id: selection.documentId,
+    };
+    if (state.candidateIndex !== null) {
+      payload.candidate_index = state.candidateIndex;
+    }
+    const data = await api(
+      options.rememberCandidate ? "/api/morphology/override" : "/api/lookup",
+      {
+      ...jsonOptions("POST", payload),
       signal: controller.signal,
-    });
+      },
+    );
     if (state.lookupController !== controller) return;
     state.lookup = data.result;
+    state.candidateIndex = data.result.selected_candidate_index ?? 0;
     state.lookupSaved = lookupMatchesSaved(data.result);
     $("#lookup-result").scrollTop = 0;
     if (state.lookup.ai?.configured) {
@@ -649,7 +689,7 @@ function renderMorphology(lookup) {
   return `
     <details class="morph-picker" ${selectedIndex > 0 ? "open" : ""}>
       <summary>
-        <span>${selectedIndex > 0 ? `已手动选择词形候选 ${selectedIndex + 1}` : "词形不对？选择 CAMeL 候选"}</span>
+        <span>${lookup.override_applied ? `已记住词形候选 ${selectedIndex + 1}` : "词形不对？选择 CAMeL 候选"}</span>
         <small>${candidates.length} 项</small>
         ${icon("cheveron-down")}
       </summary>
@@ -895,6 +935,7 @@ function renderLookupResult() {
 async function saveCurrentLookup(button) {
   const lookup = state.lookup;
   if (!lookup || state.lookupSaved) return;
+  const canonicalMeaning = lookup.dictionary_zh || lookup.meaning_zh || "";
   button.disabled = true;
   button.classList.add("is-saving");
   if (!button.classList.contains("star-btn")) {
@@ -909,13 +950,14 @@ async function saveCurrentLookup(button) {
         lemma_diacritized: lookup.lemma_diacritized || "",
         root: lookup.root || "",
         part_of_speech: lookup.part_of_speech || "",
-        meaning_zh: lookup.meaning_zh || "",
+        meaning_zh: canonicalMeaning,
         document_id: state.currentDocument?.id || null,
         sentence: state.selection?.sentence || "",
         usage: {
           notes: lookup.usage_notes || [],
           collocations: lookup.collocations || [],
           examples: lookup.examples || [],
+          context_meaning_zh: lookup.context_meaning_zh || (lookup.ai?.used ? lookup.meaning_zh : ""),
         },
       }),
     );
@@ -926,7 +968,7 @@ async function saveCurrentLookup(button) {
         selected_form: lookup.selection,
         lemma: lookup.lemma,
         lemma_diacritized: lookup.lemma_diacritized,
-        meaning_zh: lookup.meaning_zh,
+        meaning_zh: canonicalMeaning,
         status: "new",
       },
     ]);
@@ -998,6 +1040,7 @@ function renderVocabulary(items) {
   grid.innerHTML = items
     .map((item, index) => {
       const arabic = item.lemma_diacritized || item.lemma;
+      const contextMeaning = item.usage?.context_meaning_zh || "";
       const facts = [
         item.pos ? `<span class="fact-chip"><b>词性</b><span>${esc(item.pos)}</span></span>` : "",
         item.root ? `<span class="fact-chip is-root"><b>词根</b><span>${esc(item.root)}</span></span>` : "",
@@ -1015,8 +1058,24 @@ function renderVocabulary(items) {
           <p class="vocab-meaning">${esc(item.meaning_zh)}</p>
           <div class="vocab-facts">${facts}</div>
           ${
-            item.source_sentence
-              ? `<div class="vocab-context" dir="rtl" lang="ar">${esc(item.source_sentence)}</div>`
+            item.source_sentence || contextMeaning
+              ? `
+                <details class="vocab-context-details">
+                  <summary><span>查看句中用法</span>${icon("cheveron-down")}</summary>
+                  <div class="vocab-context-body">
+                    ${
+                      contextMeaning
+                        ? `<div class="vocab-context-meaning"><b>本句中的意思</b><p>${esc(contextMeaning)}</p></div>`
+                        : ""
+                    }
+                    ${
+                      item.source_sentence
+                        ? `<div class="vocab-context" dir="rtl" lang="ar">${esc(item.source_sentence)}</div>`
+                        : ""
+                    }
+                  </div>
+                </details>
+              `
               : `<div class="vocab-context is-empty">还没有保存阅读原句</div>`
           }
           <div class="vocab-foot">
@@ -1290,6 +1349,12 @@ function bindEvents() {
   $("#reader-back-btn").addEventListener("click", () => setView("library"));
 
   $("#document-list").addEventListener("click", (event) => {
+    const rename = event.target.closest("[data-rename-doc]");
+    if (rename) {
+      event.stopPropagation();
+      renameDocument(rename.dataset.renameDoc);
+      return;
+    }
     const remove = event.target.closest("[data-delete-doc]");
     if (remove) {
       event.stopPropagation();
@@ -1344,7 +1409,7 @@ function bindEvents() {
     if (candidate && state.selection) {
       const candidateIndex = Number.parseInt(candidate.dataset.candidateIndex, 10) || 0;
       if (candidateIndex !== state.candidateIndex) {
-        performLookup(state.selection, { candidateIndex });
+        performLookup(state.selection, { candidateIndex, rememberCandidate: true });
       }
       return;
     }

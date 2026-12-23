@@ -4,6 +4,7 @@ import os
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -12,6 +13,26 @@ import webbrowser
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
+
+if getattr(sys, "frozen", False):
+    resource_root = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    bundled_camel_data = resource_root / "camel_tools_data"
+    if bundled_camel_data.is_dir():
+        os.environ.setdefault("CAMELTOOLS_DATA", str(bundled_camel_data))
+    if sys.stdout is None or sys.stderr is None:
+        packaged_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+        log_directory = packaged_data / "ArabicReadingDesk" / "logs"
+        log_directory.mkdir(parents=True, exist_ok=True)
+        log_stream = open(
+            log_directory / "app.log",
+            "a",
+            encoding="utf-8",
+            buffering=1,
+        )
+        if sys.stdout is None:
+            sys.stdout = log_stream
+        if sys.stderr is None:
+            sys.stderr = log_stream
 
 from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import RequestEntityTooLarge
@@ -27,7 +48,7 @@ from nur.ai import (
 )
 from nur.db import PROJECT_ROOT, connect, init_db, utc_now
 from nur.documents import import_document, save_document
-from nur.language import analyzer_status
+from nur.language import analyzer_status, save_morphology_override
 from nur.review import (
     add_vocabulary,
     delete_vocabulary,
@@ -177,6 +198,38 @@ def create_app(test_config: dict | None = None) -> Flask:
             return error("没有找到这份文稿。", 404)
         return jsonify({"ok": True, "progress": progress})
 
+    @app.patch("/api/documents/<int:document_id>/title")
+    def rename_document(document_id: int):
+        payload = request.get_json(silent=True) or {}
+        title = " ".join(str(payload.get("title") or "").split())
+        if not title:
+            return error("文稿名称不能为空。")
+        if len(title) > 120:
+            return error("文稿名称请控制在 120 个字符以内。")
+        conn = connect()
+        try:
+            row = conn.execute(
+                "SELECT title FROM documents WHERE id = ?", (document_id,)
+            ).fetchone()
+            if not row:
+                return error("没有找到这份文稿。", 404)
+            conn.execute(
+                "UPDATE documents SET title = ? WHERE id = ?",
+                (title, document_id),
+            )
+            conn.execute(
+                """
+                UPDATE lexicon_entries
+                SET source_label = ?, updated_at = ?
+                WHERE document_id = ? AND source_kind = 'teacher'
+                """,
+                (f"老师词表 · {title}", utc_now(), document_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return jsonify({"ok": True, "title": title})
+
     @app.post("/api/documents")
     def upload_document():
         if "file" not in request.files:
@@ -194,6 +247,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             upload.save(temp_path)
             imported = import_document(temp_path)
             imported.filename = original_name
+            imported.title = Path(original_name).stem.strip() or imported.title
             document_id = save_document(imported)
         except ValueError as exc:
             return error(str(exc))
@@ -243,13 +297,32 @@ def create_app(test_config: dict | None = None) -> Flask:
             document_id = int(document_id) if document_id else None
         except (TypeError, ValueError):
             document_id = None
-        candidate_index = payload.get("candidate_index", 0)
-        try:
-            candidate_index = int(candidate_index)
-        except (TypeError, ValueError):
-            candidate_index = 0
+        candidate_index = payload.get("candidate_index")
+        if candidate_index is not None:
+            try:
+                candidate_index = int(candidate_index)
+            except (TypeError, ValueError):
+                candidate_index = 0
         result = lookup_local(selection, document_id, candidate_index)
         return jsonify({"ok": True, "result": result})
+
+    @app.post("/api/morphology/override")
+    def remember_morphology():
+        payload = request.get_json(silent=True) or {}
+        selection = str(payload.get("selection") or "").strip()
+        if not selection:
+            return error("缺少要纠正的词语。")
+        document_id = payload.get("document_id")
+        try:
+            document_id = int(document_id) if document_id else None
+        except (TypeError, ValueError):
+            document_id = None
+        try:
+            saved = save_morphology_override(selection, payload.get("candidate_index"))
+            result = lookup_local(selection, document_id)
+        except ValueError as exc:
+            return error(str(exc))
+        return jsonify({"ok": True, "saved": saved, "result": result})
 
     @app.post("/api/explain")
     def explain_word():
@@ -263,11 +336,12 @@ def create_app(test_config: dict | None = None) -> Flask:
         except (TypeError, ValueError):
             document_id = None
         depth = "deep" if payload.get("depth") == "deep" else "quick"
-        candidate_index = payload.get("candidate_index", 0)
-        try:
-            candidate_index = int(candidate_index)
-        except (TypeError, ValueError):
-            candidate_index = 0
+        candidate_index = payload.get("candidate_index")
+        if candidate_index is not None:
+            try:
+                candidate_index = int(candidate_index)
+            except (TypeError, ValueError):
+                candidate_index = 0
         result = lookup(
             selection,
             str(payload.get("sentence") or ""),

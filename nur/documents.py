@@ -259,7 +259,7 @@ def import_docx(path: Path) -> ImportedDocument:
     body = "\n".join(blocks)
     wrapped = f'<article class="docx-source">{body}</article>'
     plain = _plain_from_docx(doc)
-    title = path.stem.replace("_", " · ").strip() or "未命名文稿"
+    title = path.stem.strip() or "未命名文稿"
     return ImportedDocument(
         title=title,
         filename=path.name,
@@ -293,7 +293,7 @@ def import_txt(path: Path) -> ImportedDocument:
             f"{escape(paragraph)}</{tag}>"
         )
     body = "\n".join(blocks)
-    title = path.stem.replace("_", " · ").strip() or "未命名文稿"
+    title = path.stem.strip() or "未命名文稿"
     return ImportedDocument(
         title=title,
         filename=path.name,

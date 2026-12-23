@@ -470,7 +470,7 @@ def _select_authoritative_fields(
     candidates = local_result.get("morphology", {}).get("candidates", [])
     selected_index = local_result.get("selected_candidate_index") or 0
     selected = local_result.get("selected_candidate")
-    if selected and selected_index > 0:
+    if selected and (selected_index > 0 or local_result.get("override_applied")):
         return (
             selected.get("lemma") or "",
             selected.get("lemma_diacritized") or "",
@@ -498,7 +498,7 @@ def _select_authoritative_fields(
 def _build_local_base(
     selection: str,
     document_id: int | None = None,
-    candidate_index: int = 0,
+    candidate_index: int | None = None,
 ) -> tuple[
     dict[str, Any],
     dict[str, Any],
@@ -582,7 +582,7 @@ def _build_local_base(
 def lookup_local(
     selection: str,
     document_id: int | None = None,
-    candidate_index: int = 0,
+    candidate_index: int | None = None,
 ) -> dict[str, Any]:
     """Return deterministic dictionary and morphology data without network I/O."""
     base, _local_result, _primary, _settings, _configured = _build_local_base(
@@ -596,7 +596,7 @@ def lookup(
     sentence: str = "",
     document_id: int | None = None,
     depth: str = "quick",
-    candidate_index: int = 0,
+    candidate_index: int | None = None,
 ) -> dict[str, Any]:
     """Build a timestamped list of AI-assisted explanations for progressive UI."""
     depth = "deep" if depth == "deep" else "quick"

@@ -547,32 +547,36 @@ svg {
   background: #555;
 }
 
+.doc-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.doc-action,
 .doc-open {
   display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  color: #aaa;
-}
-
-.document-card:hover .doc-open {
-  color: #222;
-}
-
-.doc-delete {
-  position: absolute;
-  top: 6px;
-  right: 4px;
-  display: grid;
-  width: 25px;
-  height: 25px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   place-items: center;
   color: #888;
-  background: #f7f7f5;
-  border: 1px solid var(--line);
+  background: transparent;
+  border: 0;
   border-radius: 2px;
   cursor: pointer;
+}
+
+.doc-action:hover {
+  color: #222;
+  background: #ecece9;
+}
+
+.doc-rename {
+  opacity: 0.72;
+}
+
+.doc-delete {
   opacity: 0;
 }
 
@@ -580,9 +584,19 @@ svg {
   opacity: 1;
 }
 
-.doc-delete svg {
+.doc-action svg,
+.doc-open svg {
   width: 13px;
   height: 13px;
+}
+
+.doc-open {
+  color: #aaa;
+  cursor: pointer;
+}
+
+.document-card:hover .doc-open {
+  color: #222;
 }
 
 .drop-hint {
@@ -1893,6 +1907,7 @@ svg {
   color: #333;
   font-size: 14px;
   font-weight: 560;
+  line-height: 1.55;
 }
 
 .vocab-facts {
@@ -1904,7 +1919,7 @@ svg {
 
 .vocab-context {
   display: -webkit-box;
-  margin-top: auto;
+  margin-top: 0;
   padding: 8px 10px;
   overflow: hidden;
   color: #555;
@@ -1916,6 +1931,63 @@ svg {
   border-left: 2px solid #bdbdb8;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+
+.vocab-context-details {
+  margin-top: auto;
+  border-top: 1px solid #e3e3df;
+}
+
+.vocab-context-details summary {
+  display: flex;
+  align-items: center;
+  padding: 9px 0 2px;
+  gap: 6px;
+  color: #666;
+  font-size: 9.5px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.vocab-context-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.vocab-context-details summary svg {
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  transition: transform 0.15s ease;
+}
+
+.vocab-context-details[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.vocab-context-body {
+  padding: 8px 0 2px;
+}
+
+.vocab-context-meaning {
+  margin-bottom: 8px;
+  padding: 8px 9px;
+  background: #f3f3f1;
+  border-left: 2px solid #555;
+}
+
+.vocab-context-meaning b {
+  display: block;
+  margin-bottom: 2px;
+  color: #777;
+  font-size: 8.5px;
+  font-weight: 600;
+}
+
+.vocab-context-meaning p {
+  margin: 0;
+  color: #333;
+  font-size: 11px;
+  line-height: 1.65;
 }
 
 .vocab-context.is-empty {

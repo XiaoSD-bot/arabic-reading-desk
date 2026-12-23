@@ -6,7 +6,7 @@ import threading
 from difflib import SequenceMatcher
 from typing import Any
 
-from .db import connect, normalize_key
+from .db import connect, normalize_key, utc_now
 
 
 ARABIC_CHAR_RE = re.compile(r"[\u0621-\u063a\u0641-\u064a\u066e-\u06d3]")
@@ -299,7 +299,7 @@ def find_lexicon_matches(
 def analyze_locally(
     selection: str,
     document_id: int | None = None,
-    candidate_index: int = 0,
+    candidate_index: int | None = None,
 ) -> dict[str, Any]:
     selection = strip_selection(selection)
     kind = classify_selection(selection)
@@ -311,12 +311,20 @@ def analyze_locally(
     candidates = morphology.get("candidates", [])
     selected_index: int | None = None
     selected_candidate: dict[str, Any] | None = None
+    override_applied = False
     matching_morphology = morphology
     if candidates:
-        try:
-            selected_index = int(candidate_index)
-        except (TypeError, ValueError):
-            selected_index = 0
+        if candidate_index is None:
+            selected_index = _saved_override_index(selection, candidates)
+            if selected_index is not None:
+                override_applied = True
+            else:
+                selected_index = 0
+        else:
+            try:
+                selected_index = int(candidate_index)
+            except (TypeError, ValueError):
+                selected_index = 0
         selected_index = min(max(selected_index, 0), len(candidates) - 1)
         selected_candidate = candidates[selected_index]
         # Dictionary matching must follow the form explicitly chosen by the user.
@@ -329,7 +337,91 @@ def analyze_locally(
         "morphology": morphology,
         "selected_candidate_index": selected_index,
         "selected_candidate": selected_candidate,
+        "override_applied": override_applied,
         "matches": matches,
         "primary": matches[0] if matches else None,
+    }
+
+
+def _saved_override_index(
+    selection: str,
+    candidates: list[dict[str, Any]],
+) -> int | None:
+    surface_key = normalize_key(strip_selection(selection))
+    if not surface_key:
+        return None
+    conn = connect()
+    try:
+        row = conn.execute(
+            """
+            SELECT candidate_lemma_norm, candidate_pos, candidate_root
+            FROM morphology_overrides WHERE surface_norm = ?
+            """,
+            (surface_key,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return None
+    for index, candidate in enumerate(candidates):
+        if (
+            candidate.get("lemma_norm") == row["candidate_lemma_norm"]
+            and (candidate.get("pos") or "") == row["candidate_pos"]
+            and (candidate.get("root") or "") == row["candidate_root"]
+        ):
+            return index
+    return None
+
+
+def save_morphology_override(
+    selection: str,
+    candidate_index: int,
+) -> dict[str, Any]:
+    selection = strip_selection(selection)
+    if classify_selection(selection) != "word":
+        raise ValueError("只有单个单词可以保存词形选择。")
+    morphology = analyze_word(selection)
+    candidates = morphology.get("candidates", [])
+    try:
+        index = int(candidate_index)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("词形候选编号无效。") from exc
+    if index < 0 or index >= len(candidates):
+        raise ValueError("没有找到这个 CAMeL 词形候选。")
+    chosen = candidates[index]
+    surface_key = normalize_key(selection)
+    now = utc_now()
+    conn = connect()
+    try:
+        conn.execute(
+            """
+            INSERT INTO morphology_overrides (
+                surface_norm, candidate_lemma_norm, candidate_pos,
+                candidate_root, selected_candidate_index, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(surface_norm) DO UPDATE SET
+                candidate_lemma_norm = excluded.candidate_lemma_norm,
+                candidate_pos = excluded.candidate_pos,
+                candidate_root = excluded.candidate_root,
+                selected_candidate_index = excluded.selected_candidate_index,
+                updated_at = excluded.updated_at
+            """,
+            (
+                surface_key,
+                chosen.get("lemma_norm") or "",
+                chosen.get("pos") or "",
+                chosen.get("root") or "",
+                index,
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "surface_norm": surface_key,
+        "candidate_index": index,
+        "candidate": chosen,
     }
 
