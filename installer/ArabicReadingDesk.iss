@@ -1,5 +1,5 @@
 ﻿#define AppName "阿语阅读台"
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.0"
 #define AppExe "ArabicReadingDesk.exe"
 
 [Setup]
@@ -8,9 +8,9 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=XiaoSD-bot
 AppComments=本地阿拉伯语阅读、语境查词、生词高亮与间隔复习
-VersionInfoVersion=1.1.0.0
+VersionInfoVersion=1.2.0.0
 VersionInfoProductName={#AppName}
-VersionInfoProductVersion=1.1.0
+VersionInfoProductVersion=1.2.0
 DefaultDirName={localappdata}\Programs\ArabicReadingDesk
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -18,14 +18,15 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\release
-OutputBaseFilename=阿语阅读台-1.1.0-win64-Setup
+OutputBaseFilename=阿语阅读台-1.2.0-win64-Setup
 SetupIconFile=..\assets\nur.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
+CloseApplications=no
+RestartApplications=no
 SetupLogging=yes
 
 [Languages]
@@ -44,3 +45,23 @@ Name: "{autostartmenu}\卸载 {#AppName}"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "启动 {#AppName}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  // Upgrading replaces the running application's EXE. End any previous
+  // installed instance first instead of letting Restart Manager prompt and
+  // risk DeleteFile error 5 (access denied).
+  Exec(
+    ExpandConstant('{sys}\taskkill.exe'),
+    '/F /IM ArabicReadingDesk.exe /T',
+    '',
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  );
+  Sleep(800);
+  Result := '';
+end;

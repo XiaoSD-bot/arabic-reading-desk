@@ -13,7 +13,14 @@ datas = [
     (camel_source, "camel_tools_data"),
     ("THIRD_PARTY_NOTICES.md", "."),
     ("README.md", "."),
+    ("tools/convert_ppt.ps1", "tools"),
 ]
+tesseract_source = os.environ.get(
+    "TESSERACT_BUILD_DATA",
+    os.path.join(os.getcwd(), "qa", "tesseract-runtime"),
+)
+if os.path.isdir(tesseract_source):
+    datas.append((tesseract_source, "tesseract"))
 binaries = []
 hiddenimports = []
 tmp_ret = collect_all('camel_tools')

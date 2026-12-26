@@ -8,6 +8,9 @@ const state = {
   documents: [],
   stats: { documents: 0, vocabulary: 0, due: 0 },
   status: null,
+  appVersion: null,
+  updateInfo: null,
+  updateBannerDismissed: false,
   currentDocument: null,
   selection: null,
   lookup: null,
@@ -206,8 +209,8 @@ function emptyBlock(iconName, title, text) {
 async function uploadFile(file) {
   if (!file) return;
   const suffix = `.${file.name.split(".").pop().toLowerCase()}`;
-  if (![".docx", ".txt", ".md"].includes(suffix)) {
-    toast("请选择 .docx 或 .txt 文稿；旧版 .doc 请先另存为 .docx。", "error");
+  if (![".docx", ".pdf", ".ppt", ".pptx", ".png", ".jpg", ".jpeg", ".txt", ".md"].includes(suffix)) {
+    toast("请选择 Word、PDF、PPTX、图片或文本文件。", "error");
     return;
   }
   if (file.size > 25 * 1024 * 1024) {
@@ -306,6 +309,7 @@ async function openDocument(id) {
     applyVocabularyHighlights(data.highlights || []);
     const stage = $("#paper-stage");
     window.requestAnimationFrame(() => {
+      fitPptxBoxes();
       const range = Math.max(0, stage.scrollHeight - stage.clientHeight);
       stage.scrollTop = range * Number(data.document.progress || 0);
     });
@@ -328,6 +332,32 @@ function prepareDocumentBlocks() {
     }
     block.dataset.blockId = `b-${index++}`;
   });
+  $$(".pdf-page-text", content).forEach((block) => {
+    block.dataset.blockId = `b-${index++}`;
+  });
+}
+
+function fitPptxBoxes() {
+  const boxes = $$(
+    ".pptx-text-box, .pptx-diagram-box, .pptx-ocr-block, .pptx-table-box",
+    $("#document-content"),
+  );
+  for (const box of boxes) {
+    let inner = box.querySelector(":scope > .pptx-fit-inner");
+    if (!inner) {
+      inner = document.createElement("div");
+      inner.className = "pptx-fit-inner";
+      while (box.firstChild) inner.appendChild(box.firstChild);
+      box.appendChild(inner);
+    }
+    inner.style.transform = "none";
+    const availableHeight = box.clientHeight;
+    const requiredHeight = box.scrollHeight;
+    if (!availableHeight || requiredHeight <= availableHeight + 1) continue;
+    const scale = Math.max(0.28, Math.min(0.96, (availableHeight - 2) / requiredHeight));
+    inner.style.transformOrigin = box.dir === "rtl" ? "top right" : "top left";
+    inner.style.transform = `scale(${scale.toFixed(3)})`;
+  }
 }
 
 const HIGHLIGHT_ARABIC_WORD = /[\u0621-\u063a\u0641-\u064a\u066e-\u06d3\u064b-\u065f\u0670\u0640\u06d6-\u06ed]+/g;
@@ -373,6 +403,7 @@ function applyVocabularyHighlights(items) {
         item.selected_form,
         item.lemma_diacritized,
         item.lemma,
+        ...(item.extra_token_norms || []),
       ),
     });
   }
@@ -488,12 +519,92 @@ function sentenceAround(blockText, start, length) {
   return blockText.slice(sentenceStart, sentenceEnd).replace(/\s+/g, " ").trim();
 }
 
+function rectangleOverlapArea(left, right) {
+  const width = Math.max(
+    0,
+    Math.min(left.right, right.right) - Math.max(left.left, right.left),
+  );
+  const height = Math.max(
+    0,
+    Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top),
+  );
+  return width * height;
+}
+
+function capturePdfWordSelection(selection, range, content) {
+  const pageText = range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+    ? range.commonAncestorContainer.parentElement?.closest(".pdf-page-text")
+    : range.commonAncestorContainer.closest?.(".pdf-page-text");
+  if (!pageText) return null;
+  const selectionRects = Array.from(range.getClientRects()).filter(
+    (rect) => rect.width > 0 && rect.height > 0,
+  );
+  if (!selectionRects.length) return null;
+
+  const selectedWords = [];
+  for (const word of pageText.querySelectorAll(".pdf-word")) {
+    if (!range.intersectsNode(word)) continue;
+    const wordRect = word.getBoundingClientRect();
+    const wordArea = Math.max(1, wordRect.width * wordRect.height);
+    const covered = selectionRects.reduce(
+      (total, rect) => total + rectangleOverlapArea(wordRect, rect),
+      0,
+    );
+    if (covered / wordArea >= 0.55) selectedWords.push(word);
+  }
+  if (!selectedWords.length) return null;
+
+  // Snap the native selection to complete PDF word boxes. This removes a
+  // partially touched first letter from the next word.
+  const firstWord = selectedWords[0];
+  const lastWord = selectedWords[selectedWords.length - 1];
+  if (firstWord.firstChild && lastWord.firstChild) {
+    const snapped = document.createRange();
+    snapped.setStart(firstWord.firstChild, 0);
+    snapped.setEnd(lastWord.firstChild, lastWord.firstChild.nodeValue.length);
+    selection.removeAllRanges();
+    selection.addRange(snapped);
+  }
+
+  const surface = selectedWords
+    .map((word) => word.textContent)
+    .join(" ")
+    .replace(TRIM_PUNCTUATION, "")
+    .trim();
+  if (!surface || !ARABIC_LETTER.test(surface)) return null;
+
+  const blockText = pageText.textContent;
+  let offset = 0;
+  for (const word of pageText.querySelectorAll(".pdf-word")) {
+    if (word === firstWord) break;
+    offset += word.textContent.length + 1;
+  }
+  const context = sentenceAround(blockText, offset, surface.length) || surface;
+  return {
+    surface,
+    sentence: context,
+    documentId: state.currentDocument?.id || null,
+  };
+}
+
 function captureSelection() {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || !selection.rangeCount) return;
   const range = selection.getRangeAt(0);
   const content = $("#document-content");
   if (!content.contains(range.commonAncestorContainer)) return;
+  if (content.querySelector(".pdf-page-text")) {
+    const pdfSelection = capturePdfWordSelection(selection, range, content);
+    if (pdfSelection) {
+      if (pdfSelection.surface.length > 500) {
+        toast("一次选中的内容太长，请选一个词、搭配或一句话。", "error");
+        return;
+      }
+      state.selection = pdfSelection;
+      performLookup(state.selection);
+      return;
+    }
+  }
   const raw = selection.toString().replace(/\u00a0/g, " ").trim();
   const surface = raw.replace(TRIM_PUNCTUATION, "").trim();
   if (!surface || !ARABIC_LETTER.test(surface)) return;
@@ -1243,12 +1354,69 @@ async function loadStatus() {
   try {
     const data = await api("/api/status");
     state.status = data.analyzer;
+    state.appVersion = data.version || null;
+    if (state.appVersion) {
+      $("#settings-current-version").textContent = `v${state.appVersion}`;
+    }
     applyAIStatus(data.ai);
     applyAnalyzerStatus(data.analyzer);
   } catch (error) {
     $("#engine-status").classList.add("is-offline");
     $("#engine-status strong").textContent = "状态检查失败";
     $("#engine-description").textContent = error.message;
+  }
+}
+
+function updateDownloadUrl(info) {
+  return info?.asset?.download_url || info?.release_url || "";
+}
+
+function renderUpdateResult(info, { manual = false } = {}) {
+  state.updateInfo = info;
+  const statusNode = $("#update-status");
+  const downloadLink = $("#settings-download-update");
+  if (info.status === "update_available") {
+    const version = info.latest_version || "";
+    statusNode.textContent = `发现新版本 v${version}，当前版本为 v${info.current_version}。`;
+    const url = updateDownloadUrl(info);
+    downloadLink.hidden = !url;
+    if (url) downloadLink.href = url;
+    if (manual || !state.updateBannerDismissed) {
+      $("#update-banner-title").textContent = `发现新版本 v${version}`;
+      $("#update-banner-text").textContent = "包含近期问题修复与功能改进，可直接下载安装包覆盖更新。";
+      const bannerLink = $("#update-banner-download");
+      bannerLink.href = url || info.release_url || "#";
+      $("#update-banner").hidden = false;
+    }
+    return;
+  }
+  downloadLink.hidden = true;
+  if (info.status === "up_to_date") {
+    statusNode.textContent = `当前已是最新版本 v${info.current_version}。`;
+    if (manual) toast("当前已是最新版本");
+    return;
+  }
+  statusNode.textContent = info.message || "暂时无法检查更新。";
+  if (manual) toast(statusNode.textContent, "error");
+}
+
+async function checkForUpdates({ manual = false } = {}) {
+  const button = $("#check-update-btn");
+  if (manual) {
+    button.disabled = true;
+    button.textContent = "正在检查…";
+  }
+  try {
+    const info = await api(`/api/update/check${manual ? "?force=1" : ""}`);
+    renderUpdateResult(info, { manual });
+  } catch (error) {
+    if (manual) toast(error.message, "error");
+    else $("#update-status").textContent = "暂时无法检查更新，不影响本地使用。";
+  } finally {
+    if (manual) {
+      button.disabled = false;
+      button.textContent = "检查更新";
+    }
   }
 }
 
@@ -1380,6 +1548,17 @@ function bindEvents() {
     selectionTimer = window.setTimeout(captureSelection, 70);
   };
   documentContent.addEventListener("mouseup", scheduleSelection);
+  documentContent.addEventListener("click", (event) => {
+    const pdfWord = event.target.closest(".pdf-word");
+    if (!pdfWord) return;
+    const currentSelection = window.getSelection();
+    if (currentSelection && !currentSelection.isCollapsed) return;
+    const range = document.createRange();
+    range.selectNodeContents(pdfWord);
+    currentSelection.removeAllRanges();
+    currentSelection.addRange(range);
+    captureSelection();
+  });
   documentContent.addEventListener("keyup", (event) => {
     if (event.shiftKey || event.key === "Shift") scheduleSelection();
   });
@@ -1481,8 +1660,18 @@ function bindEvents() {
 
   $("#ai-settings-form").addEventListener("submit", handleAISettingsSubmit);
   $("#test-ai-btn").addEventListener("click", handleAITest);
+  $("#check-update-btn").addEventListener("click", () => checkForUpdates({ manual: true }));
+  $("#update-banner-dismiss").addEventListener("click", () => {
+    state.updateBannerDismissed = true;
+    $("#update-banner").hidden = true;
+  });
 
   bindDragAndDrop();
+  let pptxResizeTimer = 0;
+  window.addEventListener("resize", () => {
+    window.clearTimeout(pptxResizeTimer);
+    pptxResizeTimer = window.setTimeout(fitPptxBoxes, 120);
+  });
 }
 
 function bindDragAndDrop() {
@@ -1525,6 +1714,7 @@ async function init() {
   initParticles();
   bindEvents();
   await Promise.all([loadDashboard(), loadStatus()]);
+  checkForUpdates();
 }
 
 init();

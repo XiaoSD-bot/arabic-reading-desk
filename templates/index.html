@@ -100,7 +100,7 @@
           </section>
 
           <div class="library-note">
-            <span>支持 .docx / .txt</span>
+            <span>支持 Word / PDF / PPTX / 图片 / 文本</span>
             <span>文稿与生词只保存在本机</span>
           </div>
         </div>
@@ -290,6 +290,22 @@
                 <div class="license-line">CAMeL Tools 代码：MIT · Calima MSA r13 数据：GPL v2</div>
               </section>
 
+              <section class="settings-card update-card reveal reveal-delay-3">
+                <div class="settings-card-head">
+                  <span class="setting-icon"><svg><use href="#icon-review"></use></svg></span>
+                  <div><span class="tiny-label">APPLICATION UPDATE</span><h2>版本与更新</h2></div>
+                </div>
+                <div class="update-current">
+                  <span>当前版本</span>
+                  <strong id="settings-current-version">—</strong>
+                </div>
+                <p id="update-status">启动时会自动检查 GitHub Release，每 6 小时最多查询一次。</p>
+                <div class="update-actions">
+                  <button class="text-btn" type="button" id="check-update-btn">检查更新</button>
+                  <a class="update-link" id="settings-download-update" href="#" target="_blank" rel="noopener" hidden>下载新版</a>
+                </div>
+              </section>
+
             </div>
           </div>
         </div>
@@ -297,13 +313,22 @@
     </main>
   </div>
 
-  <input type="file" id="file-input" accept=".docx,.txt,.md" hidden>
+  <input type="file" id="file-input" accept=".docx,.pdf,.ppt,.pptx,.png,.jpg,.jpeg,.txt,.md" hidden>
+  <div class="update-banner" id="update-banner" hidden>
+    <div class="update-banner-copy">
+      <span class="tiny-label">NEW VERSION</span>
+      <strong id="update-banner-title">发现新版本</strong>
+      <p id="update-banner-text"></p>
+    </div>
+    <a class="btn btn-primary" id="update-banner-download" href="#" target="_blank" rel="noopener">下载新版</a>
+    <button class="icon-btn" type="button" id="update-banner-dismiss" aria-label="关闭更新提示"><svg><use href="#icon-close"></use></svg></button>
+  </div>
   <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
   <div class="drag-overlay" id="drag-overlay">
     <div class="drag-card glass-panel">
       <svg><use href="#icon-upload"></use></svg>
       <strong>松开鼠标，把文稿放到书架上</strong>
-      <span>支持 .docx / .txt，最大 25 MB</span>
+      <span>支持 Word / PDF / PPTX / 图片 / 文本，最大 25 MB</span>
     </div>
   </div>
   <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>

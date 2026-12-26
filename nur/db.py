@@ -96,6 +96,12 @@ CREATE TABLE IF NOT EXISTS morphology_overrides (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS token_lemma_cache (
+    token_norm TEXT PRIMARY KEY,
+    lemmas_json TEXT NOT NULL,
+    analyzed_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS vocabulary (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     canonical_key TEXT NOT NULL UNIQUE,

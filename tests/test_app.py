@@ -16,6 +16,10 @@ os.environ["NUR_DB_PATH"] = str(TEST_DB)
 from app import create_app  # noqa: E402
 import nur.ai as ai_module  # noqa: E402
 from nur.ai import AIError, _completion_content  # noqa: E402
+from nur.language import enrich_highlights_with_morphology  # noqa: E402
+import nur.updater as updater  # noqa: E402
+from nur.documents import import_document  # noqa: E402
+from nur.slides import AffineTransform, Box  # noqa: E402
 
 
 @pytest.fixture()
@@ -169,6 +173,18 @@ def test_vocabulary_and_review_lifecycle(client):
     )
     assert highlight["selected_form"] == "الطَّالِبُ"
     assert highlight["meaning_zh"] == "学生；求学者"
+
+    second_document = client.post(
+        "/api/documents",
+        data={
+            "file": (
+                io.BytesIO("يَقْرَأُ الطَّالِبُ كِتَابًا جَدِيدًا.".encode("utf-8")),
+                "第二份阅读.txt",
+            )
+        },
+        content_type="multipart/form-data",
+    ).get_json()["document"]
+    assert client.get(f"/api/documents/{second_document['id']}").get_json()["highlights"] == []
 
     queue = client.get("/api/review/queue").get_json()
     assert queue["due_count"] == 1
@@ -377,4 +393,123 @@ def test_reasoning_model_response_shapes_are_handled():
     }
     with pytest.raises(AIError, match="长度上限"):
         _completion_content(truncated)
+
+
+def test_highlights_follow_camel_lemma_for_inflected_forms():
+    items = [
+        {"id": 1, "lemma": "راهَن", "lemma_diacritized": "راهَن"},
+        {"id": 2, "lemma": "عَوَّل", "lemma_diacritized": "عَوَّل"},
+        {"id": 3, "lemma": "أَوْلَوِيّات", "lemma_diacritized": "أَوْلَوِيّات"},
+        {"id": 4, "lemma": "تَدْمِير", "lemma_diacritized": "تَدْمِير"},
+    ]
+    enriched = enrich_highlights_with_morphology(
+        "تراهن تعوّل أولوياتها وتدمير",
+        items,
+    )
+    by_id = {item["id"]: set(item["extra_token_norms"]) for item in enriched}
+    assert "تراهن" in by_id[1]
+    assert "تعول" in by_id[2]
+    assert "اولوياتها" in by_id[3]
+    assert "وتدمير" in by_id[4]
+
+
+def test_update_check_compares_versions_and_selects_installer(client, monkeypatch):
+    assert updater.is_newer_version("1.1.1", "1.1.0") is True
+    assert updater.is_newer_version("1.1.0", "1.1.1") is False
+    monkeypatch.setattr(updater, "current_version", lambda: "1.1.0")
+    monkeypatch.setattr(
+        updater,
+        "_fetch_latest_release",
+        lambda: {
+            "tag_name": "v1.1.1",
+            "name": "v1.1.1 · 阿语阅读台",
+            "body": "修复高亮与增加更新检查",
+            "html_url": "https://example.invalid/releases/v1.1.1",
+            "published_at": "2026-12-23T08:00:00Z",
+            "assets": [
+                {
+                    "name": "ArabicReadingDesk-v1.1.1-win64-Setup.exe",
+                    "size": 123456,
+                    "browser_download_url": "https://example.invalid/setup.exe",
+                }
+            ],
+        },
+    )
+    result = client.get("/api/update/check?force=1").get_json()
+    assert result["status"] == "update_available"
+    assert result["current_version"] == "1.1.0"
+    assert result["latest_version"] == "1.1.1"
+    assert result["asset"]["download_url"] == "https://example.invalid/setup.exe"
+    assert result["asset"]["size"] == 123456
+
+
+def test_digital_pdf_import_preserves_selectable_arabic(tmp_path):
+    import fitz
+
+    pdf_path = tmp_path / "数字版阿语阅读.pdf"
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_htmlbox(
+        fitz.Rect(50, 50, 550, 180),
+        '<div dir="rtl" style="font-size:18px">يقرأ الطالب كتابا جديدا في المكتبة.</div>',
+    )
+    document.save(pdf_path)
+    document.close()
+
+    imported = import_document(pdf_path)
+    assert imported.source_type == "pdf"
+    assert imported.title == "数字版阿语阅读"
+    assert "الطالب" in imported.plain_text
+    assert 'class="pdf-word"' in imported.html
+    assert "data:image/jpeg;base64," in imported.html
+    assert imported.word_count >= 6
+
+
+def test_pptx_import_reads_text_tables_and_notes(tmp_path):
+    from pptx import Presentation
+    from pptx.util import Inches, Pt
+
+    pptx_path = tmp_path / "阿语翻译练习.pptx"
+    presentation = Presentation()
+    presentation.slide_width = Inches(13.333)
+    presentation.slide_height = Inches(7.5)
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    box = slide.shapes.add_textbox(Inches(0.8), Inches(0.8), Inches(11), Inches(1.2))
+    box.text_frame.text = "يقرأ الطالب كتابا جديدا.\vثم يكتب ملاحظاته."
+    box.text_frame.paragraphs[0].runs[0].font.size = Pt(24)
+    table = slide.shapes.add_table(2, 2, Inches(1), Inches(3), Inches(7), Inches(1.4)).table
+    table.cell(0, 0).text = "الكلمة"
+    table.cell(0, 1).text = "المعنى"
+    table.cell(1, 0).text = "كتاب"
+    table.cell(1, 1).text = "书"
+    slide.notes_slide.notes_text_frame.text = "مراجعة المفردات"
+    presentation.save(pptx_path)
+
+    imported = import_document(pptx_path)
+    assert imported.source_type == "pptx"
+    assert imported.title == "阿语翻译练习"
+    assert "الطالب" in imported.plain_text
+    assert "مراجعة المفردات" in imported.plain_text
+    assert "pptx-text-box" in imported.html
+    assert "<br>" in imported.html
+    assert "pptx-table-box" in imported.html
+    assert "pptx-notes" in imported.html
+
+
+def test_pptx_group_coordinate_transform_restores_child_position():
+    transform = AffineTransform().child_transform(
+        offset_x=323850,
+        offset_y=404813,
+        extent_x=8569325,
+        extent_y=5832475,
+        child_offset_x=1134,
+        child_offset_y=1272,
+        child_extent_x=4606,
+        child_extent_y=2447,
+    )
+    restored = transform.apply(Box(left=2753, top=1272, width=864, height=288))
+    assert 3_000_000 < restored.left < 3_500_000
+    assert 400_000 < restored.top < 500_000
+    assert restored.width > 1_000_000
+    assert restored.height > 500_000
 

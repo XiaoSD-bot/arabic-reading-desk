@@ -425,3 +425,123 @@ def save_morphology_override(
         "candidate": chosen,
     }
 
+
+def _is_subsequence(needle: str, haystack: str) -> bool:
+    if not needle:
+        return False
+    iterator = iter(haystack)
+    return all(any(char == candidate for candidate in iterator) for char in needle)
+
+
+def _compact_weak_letters(value: str) -> str:
+    return re.sub(r"[اويىئؤ]", "", value)
+
+
+def _highlight_token_variants(token_norm: str) -> set[str]:
+    variants = {token_norm}
+    current = token_norm
+    # Conjunction and preposition clitics are commonly attached to Arabic words.
+    for _ in range(2):
+        if current and current[0] in "وف":
+            current = current[1:]
+            variants.add(current)
+    if current.startswith("ال") and len(current) > 4:
+        variants.add(current[2:])
+    for value in list(variants):
+        if value.startswith("ال") and len(value) > 4:
+            variants.add(value[2:])
+        if value[:1] in "بلك" and len(value) > 2:
+            variants.add(value[1:])
+    return {value for value in variants if value}
+
+
+def _could_match_token(token_norm: str, target: str) -> bool:
+    target_compact = _compact_weak_letters(target)
+    for variant in _highlight_token_variants(token_norm):
+        if target in variant or _is_subsequence(target, variant):
+            return True
+        if len(target_compact) >= 2:
+            token_compact = _compact_weak_letters(variant)
+            if _is_subsequence(target_compact, token_compact):
+                return True
+    return False
+
+
+def enrich_highlights_with_morphology(
+    plain_text: str,
+    items: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Add inflected/clitic forms that CAMeL maps back to a saved lemma."""
+    if not plain_text or not items:
+        return items
+
+    raw_tokens: dict[str, str] = {}
+    for token in ARABIC_TOKEN_RE.findall(plain_text):
+        token_key = normalize_key(token)
+        if token_key and token_key not in raw_tokens:
+            raw_tokens[token_key] = token
+
+    targets: list[tuple[dict[str, Any], set[str]]] = []
+    needed_tokens: set[str] = set()
+    for item in items:
+        lemma = item.get("lemma") or item.get("lemma_diacritized") or ""
+        lemma_key = normalize_key(lemma)
+        target_variants = {lemma_key}
+        if lemma_key.startswith("ال") and len(lemma_key) > 4:
+            target_variants.add(lemma_key[2:])
+        target_variants.discard("")
+        targets.append((item, target_variants))
+        for token_key in raw_tokens:
+            if any(_could_match_token(token_key, target) for target in target_variants):
+                needed_tokens.add(token_key)
+
+    lemma_cache: dict[str, set[str]] = {}
+    conn = connect()
+    try:
+        needed_list = list(needed_tokens)
+        for start in range(0, len(needed_list), 400):
+            chunk = needed_list[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT token_norm, lemmas_json FROM token_lemma_cache WHERE token_norm IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                try:
+                    lemma_cache[row["token_norm"]] = set(json.loads(row["lemmas_json"]))
+                except json.JSONDecodeError:
+                    continue
+
+        now = utc_now()
+        for token_key in sorted(needed_tokens - set(lemma_cache)):
+            morphology = analyze_word(raw_tokens[token_key])
+            lemmas = {
+                candidate.get("lemma_norm") or ""
+                for candidate in morphology.get("candidates", [])
+            }
+            lemmas.discard("")
+            lemma_cache[token_key] = lemmas
+            conn.execute(
+                """
+                INSERT INTO token_lemma_cache(token_norm, lemmas_json, analyzed_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(token_norm) DO UPDATE SET
+                    lemmas_json = excluded.lemmas_json,
+                    analyzed_at = excluded.analyzed_at
+                """,
+                (token_key, json.dumps(sorted(lemmas), ensure_ascii=False), now),
+            )
+        if needed_tokens:
+            conn.commit()
+    finally:
+        conn.close()
+
+    for item, target_variants in targets:
+        matched_forms = sorted(
+            token_key
+            for token_key in needed_tokens
+            if lemma_cache.get(token_key, set()) & target_variants
+        )
+        item["extra_token_norms"] = matched_forms
+    return items
+

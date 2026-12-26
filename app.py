@@ -48,7 +48,11 @@ from nur.ai import (
 )
 from nur.db import PROJECT_ROOT, connect, init_db, utc_now
 from nur.documents import import_document, save_document
-from nur.language import analyzer_status, save_morphology_override
+from nur.language import (
+    analyzer_status,
+    enrich_highlights_with_morphology,
+    save_morphology_override,
+)
 from nur.review import (
     add_vocabulary,
     delete_vocabulary,
@@ -56,6 +60,7 @@ from nur.review import (
     review_queue,
     submit_review,
 )
+from nur.updater import UpdateError, check_for_update, current_version
 
 
 def create_app(test_config: dict | None = None) -> Flask:
@@ -88,10 +93,28 @@ def create_app(test_config: dict | None = None) -> Flask:
         return jsonify(
             {
                 "ok": True,
+                "version": current_version(),
                 "analyzer": analyzer_status(),
                 "ai": public_ai_settings(),
             }
         )
+
+    @app.get("/api/update/check")
+    def update_check():
+        force = request.args.get("force", "").lower() in {"1", "true", "yes"}
+        try:
+            result = check_for_update(force=force)
+        except UpdateError as exc:
+            return jsonify(
+                {
+                    "ok": True,
+                    "status": "error",
+                    "current_version": current_version(),
+                    "latest_version": None,
+                    "message": str(exc),
+                }
+            )
+        return jsonify({"ok": True, **result})
 
     @app.get("/api/documents")
     def documents():
@@ -150,12 +173,6 @@ def create_app(test_config: dict | None = None) -> Flask:
                             WHERE e.vocab_id = v.id AND e.document_id = ?
                             ORDER BY e.id DESC LIMIT 1
                         ),
-                        (
-                            SELECT e.selected_form
-                            FROM encounters e
-                            WHERE e.vocab_id = v.id
-                            ORDER BY e.id DESC LIMIT 1
-                        ),
                         v.lemma
                     ) AS selected_form,
                     v.lemma,
@@ -163,18 +180,26 @@ def create_app(test_config: dict | None = None) -> Flask:
                     v.meaning_zh,
                     v.status
                 FROM vocabulary v
+                WHERE EXISTS (
+                    SELECT 1 FROM encounters e
+                    WHERE e.vocab_id = v.id AND e.document_id = ?
+                )
                 ORDER BY v.id
                 """,
-                (document_id,),
+                (document_id, document_id),
             ).fetchall()
             conn.commit()
         finally:
             conn.close()
+        highlight_items = enrich_highlights_with_morphology(
+            row["plain_text"],
+            [dict(item) for item in highlights],
+        )
         return jsonify(
             {
                 "ok": True,
                 "document": dict(row),
-                "highlights": [dict(item) for item in highlights],
+                "highlights": highlight_items,
             }
         )
 
@@ -239,8 +264,8 @@ def create_app(test_config: dict | None = None) -> Flask:
         if not original_name:
             return error("文件名不能为空。")
         suffix = Path(original_name).suffix.lower()
-        if suffix not in {".docx", ".txt", ".md"}:
-            return error("第一版支持 .docx 和 .txt 文稿；旧版 .doc 请先另存为 .docx。")
+        if suffix not in {".docx", ".pdf", ".ppt", ".pptx", ".png", ".jpg", ".jpeg", ".txt", ".md"}:
+            return error("当前支持 .docx、.pdf、.ppt、.pptx、图片和文本；旧版 .doc 请先另存为 .docx。")
         temp_dir = Path(tempfile.mkdtemp(prefix="nur_import_"))
         temp_path = temp_dir / f"upload{suffix}"
         try:
