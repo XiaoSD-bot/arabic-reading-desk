@@ -1,5 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 import os
+import sys
+from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all
 
@@ -23,6 +25,19 @@ if os.path.isdir(tesseract_source):
     datas.append((tesseract_source, "tesseract"))
 binaries = []
 hiddenimports = []
+# The bundled OCR runtime also contains a libcrypto DLL with the same name as
+# the OpenSSL runtime used by Python's _ssl module. Pin the matching pair from
+# the Python installation so HTTPS clients (including the update checker) do
+# not load an incompatible DLL from the OCR directory.
+openssl_bin = (
+    Path(os.environ.get("OPENSSL_BUILD_BIN", ""))
+    if os.environ.get("OPENSSL_BUILD_BIN")
+    else Path(sys.base_prefix) / "Library" / "bin"
+)
+for openssl_name in ("libcrypto-3-x64.dll", "libssl-3-x64.dll"):
+    openssl_path = openssl_bin / openssl_name
+    if openssl_path.is_file():
+        binaries.append((str(openssl_path), "."))
 tmp_ret = collect_all('camel_tools')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('docx')
